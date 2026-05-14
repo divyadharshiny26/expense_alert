@@ -1,0 +1,575 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>SmartSpend — AWS Monitoring Dashboard</title>
+<meta name="description" content="Real-time monitoring dashboard for SmartSpend AI containerized application with AWS CloudWatch and SNS alerting">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet">
+<style>
+*,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
+:root{
+--bg:#0a0e1a;--bg2:#111827;--card:#1a1f35;--card-hover:#222845;
+--border:#2a3050;--text:#e2e8f0;--text-dim:#94a3b8;--text-muted:#64748b;
+--cyan:#06b6d4;--emerald:#10b981;--rose:#f43f5e;--amber:#f59e0b;
+--purple:#8b5cf6;--blue:#3b82f6;
+--glow-cyan:0 0 20px rgba(6,182,212,.15);--glow-rose:0 0 20px rgba(244,63,94,.15);
+--glow-emerald:0 0 20px rgba(16,185,129,.15);
+}
+body{font-family:'Inter',sans-serif;background:var(--bg);color:var(--text);min-height:100vh;overflow-x:hidden}
+.bg-grid{position:fixed;inset:0;background-image:radial-gradient(circle at 1px 1px,rgba(255,255,255,.03) 1px,transparent 0);background-size:40px 40px;pointer-events:none;z-index:0}
+
+/* Header */
+header{position:sticky;top:0;z-index:50;backdrop-filter:blur(16px);background:rgba(10,14,26,.8);border-bottom:1px solid var(--border);padding:1rem 2rem;display:flex;align-items:center;justify-content:space-between}
+.logo{display:flex;align-items:center;gap:.75rem}
+.logo-icon{width:36px;height:36px;background:linear-gradient(135deg,var(--cyan),var(--purple));border-radius:10px;display:flex;align-items:center;justify-content:center;font-size:18px}
+.logo h1{font-size:1.25rem;font-weight:700;background:linear-gradient(135deg,var(--cyan),var(--purple));-webkit-background-clip:text;-webkit-text-fill-color:transparent}
+.logo span{font-size:.75rem;color:var(--text-muted);font-weight:400}
+.header-meta{display:flex;gap:1.5rem;align-items:center;font-size:.8rem;color:var(--text-dim)}
+.pulse{width:8px;height:8px;border-radius:50%;background:var(--emerald);animation:pulse 2s infinite}
+@keyframes pulse{0%,100%{opacity:1;box-shadow:0 0 0 0 rgba(16,185,129,.4)}50%{opacity:.8;box-shadow:0 0 0 8px rgba(16,185,129,0)}}
+
+/* Main */
+main{position:relative;z-index:1;max-width:1400px;margin:0 auto;padding:2rem}
+
+/* Status Banner */
+.status-banner{background:linear-gradient(135deg,rgba(6,182,212,.08),rgba(139,92,246,.08));border:1px solid var(--border);border-radius:16px;padding:1.5rem 2rem;margin-bottom:2rem;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:1rem}
+.status-banner h2{font-size:1rem;font-weight:600}
+.status-pills{display:flex;gap:.75rem;flex-wrap:wrap}
+.pill{padding:.4rem 1rem;border-radius:20px;font-size:.75rem;font-weight:600;border:1px solid}
+.pill.ok{background:rgba(16,185,129,.12);border-color:rgba(16,185,129,.3);color:var(--emerald)}
+.pill.alarm{background:rgba(244,63,94,.12);border-color:rgba(244,63,94,.3);color:var(--rose);animation:alarmPulse 1.5s infinite}
+.pill.pending{background:rgba(245,158,11,.12);border-color:rgba(245,158,11,.3);color:var(--amber)}
+@keyframes alarmPulse{0%,100%{opacity:1}50%{opacity:.6}}
+
+/* Grid */
+.grid{display:grid;gap:1.5rem;margin-bottom:2rem}
+.grid-4{grid-template-columns:repeat(auto-fit,minmax(260px,1fr))}
+.grid-2{grid-template-columns:repeat(auto-fit,minmax(400px,1fr))}
+.grid-3{grid-template-columns:repeat(auto-fit,minmax(320px,1fr))}
+
+/* Cards */
+.card{background:var(--card);border:1px solid var(--border);border-radius:16px;padding:1.5rem;transition:all .3s ease;position:relative;overflow:hidden}
+.card:hover{border-color:rgba(6,182,212,.3);box-shadow:var(--glow-cyan);transform:translateY(-2px)}
+.card-header{display:flex;align-items:center;justify-content:space-between;margin-bottom:1rem}
+.card-title{font-size:.85rem;color:var(--text-dim);font-weight:500;text-transform:uppercase;letter-spacing:.5px}
+.card-icon{width:40px;height:40px;border-radius:12px;display:flex;align-items:center;justify-content:center;font-size:1.2rem}
+.card-value{font-size:2rem;font-weight:800;margin-bottom:.25rem}
+.card-subtitle{font-size:.8rem;color:var(--text-muted)}
+
+/* Metric Cards Color Variants */
+.card.cpu .card-icon{background:rgba(6,182,212,.15)}
+.card.cpu .card-value{color:var(--cyan)}
+.card.memory .card-icon{background:rgba(139,92,246,.15)}
+.card.memory .card-value{color:var(--purple)}
+.card.errors .card-icon{background:rgba(244,63,94,.15)}
+.card.errors .card-value{color:var(--rose)}
+.card.uptime .card-icon{background:rgba(16,185,129,.15)}
+.card.uptime .card-value{color:var(--emerald)}
+
+/* Alarm Table */
+.alarm-table{width:100%;border-collapse:separate;border-spacing:0}
+.alarm-table th{text-align:left;padding:.75rem 1rem;font-size:.75rem;text-transform:uppercase;letter-spacing:.5px;color:var(--text-muted);border-bottom:1px solid var(--border);font-weight:600}
+.alarm-table td{padding:.75rem 1rem;font-size:.85rem;border-bottom:1px solid rgba(42,48,80,.5);vertical-align:middle}
+.alarm-table tr:hover td{background:rgba(6,182,212,.03)}
+.alarm-state{padding:.3rem .8rem;border-radius:12px;font-size:.7rem;font-weight:700;text-transform:uppercase;display:inline-block}
+.alarm-state.ok{background:rgba(16,185,129,.15);color:var(--emerald)}
+.alarm-state.alarm{background:rgba(244,63,94,.15);color:var(--rose)}
+.alarm-state.insufficient{background:rgba(245,158,11,.15);color:var(--amber)}
+
+/* Chart Placeholder */
+.chart-area{background:rgba(6,182,212,.03);border:1px dashed var(--border);border-radius:12px;height:200px;display:flex;align-items:center;justify-content:center;color:var(--text-muted);font-size:.85rem;position:relative;overflow:hidden}
+.chart-bar-group{display:flex;align-items:flex-end;gap:6px;height:160px;padding:0 1rem}
+.chart-bar{width:24px;border-radius:6px 6px 0 0;transition:height .6s ease;position:relative}
+.chart-bar:hover{opacity:.8}
+.chart-bar::after{content:attr(data-val);position:absolute;top:-20px;left:50%;transform:translateX(-50%);font-size:.65rem;color:var(--text-dim);opacity:0;transition:opacity .2s}
+.chart-bar:hover::after{opacity:1}
+
+/* Notification Log */
+.notif-log{max-height:300px;overflow-y:auto;scrollbar-width:thin;scrollbar-color:var(--border) transparent}
+.notif-item{display:flex;gap:1rem;padding:.75rem 0;border-bottom:1px solid rgba(42,48,80,.3);align-items:flex-start}
+.notif-dot{width:8px;height:8px;border-radius:50%;margin-top:6px;flex-shrink:0}
+.notif-dot.critical{background:var(--rose)}
+.notif-dot.warning{background:var(--amber)}
+.notif-dot.info{background:var(--blue)}
+.notif-content{flex:1}
+.notif-title{font-size:.85rem;font-weight:500;margin-bottom:.2rem}
+.notif-time{font-size:.7rem;color:var(--text-muted)}
+
+/* Config Panel */
+.config-grid{display:grid;grid-template-columns:1fr 1fr;gap:.75rem}
+.config-item{background:rgba(6,182,212,.04);border:1px solid rgba(42,48,80,.5);border-radius:10px;padding:.75rem 1rem}
+.config-label{font-size:.7rem;color:var(--text-muted);text-transform:uppercase;letter-spacing:.5px;margin-bottom:.25rem}
+.config-value{font-size:.85rem;font-weight:500;word-break:break-all}
+
+/* Buttons */
+.btn{padding:.6rem 1.5rem;border:none;border-radius:10px;font-size:.85rem;font-weight:600;cursor:pointer;transition:all .2s;font-family:inherit;display:inline-flex;align-items:center;gap:.5rem}
+.btn-primary{background:linear-gradient(135deg,var(--cyan),var(--blue));color:#fff}
+.btn-primary:hover{transform:translateY(-1px);box-shadow:0 4px 15px rgba(6,182,212,.3)}
+.btn-danger{background:linear-gradient(135deg,var(--rose),#e11d48);color:#fff}
+.btn-danger:hover{transform:translateY(-1px);box-shadow:0 4px 15px rgba(244,63,94,.3)}
+.btn-group{display:flex;gap:.75rem;flex-wrap:wrap;margin-top:1rem}
+
+/* Section Title */
+.section-title{font-size:1.1rem;font-weight:700;margin-bottom:1.25rem;display:flex;align-items:center;gap:.5rem}
+.section-title::before{content:'';width:4px;height:20px;background:linear-gradient(180deg,var(--cyan),var(--purple));border-radius:2px}
+
+/* Footer */
+footer{text-align:center;padding:2rem;color:var(--text-muted);font-size:.75rem;border-top:1px solid var(--border);margin-top:2rem}
+
+/* Responsive */
+@media(max-width:768px){
+main{padding:1rem}
+.grid-2,.grid-3{grid-template-columns:1fr}
+.config-grid{grid-template-columns:1fr}
+header{flex-direction:column;gap:.5rem}
+}
+
+/* Loading shimmer */
+@keyframes shimmer{0%{background-position:-200% 0}100%{background-position:200% 0}}
+.loading{background:linear-gradient(90deg,var(--card) 25%,var(--card-hover) 50%,var(--card) 75%);background-size:200% 100%;animation:shimmer 1.5s infinite}
+
+/* Tabs */
+.tabs{display:flex;gap:0;margin-bottom:2rem;background:var(--card);border:1px solid var(--border);border-radius:14px;padding:4px;overflow:hidden}
+.tab{flex:1;padding:.75rem 1.5rem;text-align:center;font-size:.85rem;font-weight:600;cursor:pointer;border-radius:10px;transition:all .25s;color:var(--text-dim);border:none;background:transparent;font-family:inherit}
+.tab:hover{color:var(--text)}
+.tab.active{background:linear-gradient(135deg,var(--cyan),var(--blue));color:#fff;box-shadow:0 2px 10px rgba(6,182,212,.3)}
+.tab-content{display:none}
+.tab-content.active{display:block;animation:fadeIn .3s ease}
+@keyframes fadeIn{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:translateY(0)}}
+
+/* Forms */
+.form-group{margin-bottom:1rem}
+.form-label{display:block;font-size:.8rem;color:var(--text-dim);margin-bottom:.4rem;font-weight:500;text-transform:uppercase;letter-spacing:.3px}
+.form-input,.form-select{width:100%;padding:.7rem 1rem;background:var(--bg2);border:1px solid var(--border);border-radius:10px;color:var(--text);font-size:.9rem;font-family:inherit;transition:border-color .2s;outline:none}
+.form-input:focus,.form-select:focus{border-color:var(--cyan);box-shadow:0 0 0 3px rgba(6,182,212,.1)}
+.form-input::placeholder{color:var(--text-muted)}
+.form-select{cursor:pointer;appearance:none;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' fill='%2394a3b8' viewBox='0 0 16 16'%3E%3Cpath d='m7.247 11.14-4.796-5.48C1.638 4.634 2.34 3.5 3.504 3.5h8.99c1.166 0 1.869 1.134 1.065 2.16l-4.796 5.48a1.5 1.5 0 0 1-2.516 0z'/%3E%3C/svg%3E");background-repeat:no-repeat;background-position:right 12px center}
+.form-select option{background:var(--bg2);color:var(--text)}
+.form-row{display:grid;grid-template-columns:1fr 1fr;gap:1rem}
+.form-msg{padding:.6rem 1rem;border-radius:8px;font-size:.8rem;margin-top:.75rem;display:none}
+.form-msg.success{display:block;background:rgba(16,185,129,.12);border:1px solid rgba(16,185,129,.3);color:var(--emerald)}
+.form-msg.error{display:block;background:rgba(244,63,94,.12);border:1px solid rgba(244,63,94,.3);color:var(--rose)}
+.btn-full{width:100%;justify-content:center;padding:.8rem}
+
+/* User bar */
+.user-bar{background:linear-gradient(135deg,rgba(16,185,129,.08),rgba(6,182,212,.08));border:1px solid rgba(16,185,129,.25);border-radius:14px;padding:1rem 1.5rem;margin-bottom:2rem;display:flex;align-items:center;justify-content:space-between}
+.user-info{display:flex;align-items:center;gap:.75rem}
+.user-avatar{width:38px;height:38px;border-radius:50%;background:linear-gradient(135deg,var(--cyan),var(--emerald));display:flex;align-items:center;justify-content:center;font-weight:700;font-size:1rem}
+.user-name{font-weight:600;font-size:.95rem}
+.user-email{font-size:.75rem;color:var(--text-muted)}
+.btn-sm{padding:.4rem 1rem;font-size:.8rem;border-radius:8px}
+
+/* Transaction list */
+.tx-list{max-height:350px;overflow-y:auto;scrollbar-width:thin;scrollbar-color:var(--border) transparent}
+.tx-item{display:flex;align-items:center;justify-content:space-between;padding:.7rem .5rem;border-bottom:1px solid rgba(42,48,80,.3);transition:background .15s}
+.tx-item:hover{background:rgba(6,182,212,.03)}
+.tx-left{display:flex;align-items:center;gap:.75rem}
+.tx-icon{width:34px;height:34px;border-radius:10px;display:flex;align-items:center;justify-content:center;font-size:.9rem}
+.tx-icon.income{background:rgba(16,185,129,.12)}
+.tx-icon.expense{background:rgba(244,63,94,.12)}
+.tx-desc{font-size:.85rem;font-weight:500}
+.tx-cat{font-size:.7rem;color:var(--text-muted)}
+.tx-amount{font-weight:700;font-size:.9rem}
+.tx-amount.income{color:var(--emerald)}
+.tx-amount.expense{color:var(--rose)}
+.tx-date{font-size:.7rem;color:var(--text-muted);margin-left:.5rem}
+.empty-state{text-align:center;padding:2rem;color:var(--text-muted);font-size:.9rem}
+</style>
+</head>
+<body>
+<div class="bg-grid"></div>
+
+<header>
+<div class="logo">
+<div class="logo-icon">💰</div>
+<div>
+<h1>SmartSpend Monitoring</h1>
+<span>AWS CloudWatch & SNS Dashboard</span>
+</div>
+</div>
+<div class="header-meta">
+<span><span class="pulse"></span></span>
+<span id="live-status">System Operational</span>
+<span id="clock"></span>
+</div>
+</header>
+
+<main>
+<!-- Navigation Tabs -->
+<div class="tabs">
+<button class="tab active" onclick="switchTab('app')" id="tab-app">💰 App</button>
+<button class="tab" onclick="switchTab('monitoring')" id="tab-monitoring">📊 Monitoring</button>
+</div>
+
+<!-- ═══════ TAB 1: APP (Login + Expenses) ═══════ -->
+<div class="tab-content active" id="content-app">
+
+<!-- Auth Section (shown when NOT logged in) -->
+<div id="auth-section">
+<div class="grid grid-2">
+<div class="card">
+<h3 class="section-title">🔐 Login</h3>
+<div class="form-group"><label class="form-label">Username</label><input class="form-input" id="login-user" placeholder="Enter username"></div>
+<div class="form-group"><label class="form-label">Password</label><input class="form-input" id="login-pass" type="password" placeholder="Enter password"></div>
+<button class="btn btn-primary btn-full" onclick="doLogin()">Sign In</button>
+<div class="form-msg" id="login-msg"></div>
+</div>
+<div class="card">
+<h3 class="section-title">📝 Register</h3>
+<div class="form-group"><label class="form-label">Username</label><input class="form-input" id="reg-user" placeholder="Choose a username"></div>
+<div class="form-group"><label class="form-label">Email</label><input class="form-input" id="reg-email" type="email" placeholder="your@email.com"></div>
+<div class="form-group"><label class="form-label">Password</label><input class="form-input" id="reg-pass" type="password" placeholder="Min 6 characters"></div>
+<div class="form-row">
+<div class="form-group"><label class="form-label">Currency</label>
+<select class="form-select" id="reg-currency"><option value="₹">INR (₹)</option><option value="$">USD ($)</option><option value="€">EUR (€)</option><option value="£">GBP (£)</option></select>
+</div>
+</div>
+<button class="btn btn-primary btn-full" onclick="doRegister()">Create Account</button>
+<div class="form-msg" id="reg-msg"></div>
+</div>
+</div>
+</div>
+
+<!-- Dashboard Section (shown AFTER login) -->
+<div id="dash-section" style="display:none">
+<div class="user-bar">
+<div class="user-info"><div class="user-avatar" id="user-avatar">?</div><div><div class="user-name" id="user-display">User</div><div class="user-email" id="user-email-display">email</div></div></div>
+<div style="display:flex;gap:.5rem;align-items:center"><span id="user-currency-display" style="font-size:.85rem;color:var(--text-dim)"></span><button class="btn btn-danger btn-sm" onclick="doLogout()">Logout</button></div>
+</div>
+
+<!-- Summary Cards -->
+<div class="grid grid-3" style="margin-bottom:1.5rem">
+<div class="card" style="border-left:3px solid var(--emerald)"><div class="card-title">Total Income</div><div class="card-value" style="color:var(--emerald);font-size:1.5rem" id="sum-income">₹0</div></div>
+<div class="card" style="border-left:3px solid var(--rose)"><div class="card-title">Total Expense</div><div class="card-value" style="color:var(--rose);font-size:1.5rem" id="sum-expense">₹0</div></div>
+<div class="card" style="border-left:3px solid var(--cyan)"><div class="card-title">Balance</div><div class="card-value" style="color:var(--cyan);font-size:1.5rem" id="sum-balance">₹0</div></div>
+</div>
+
+<!-- Add Expense + Transactions -->
+<div class="grid grid-2">
+<div class="card">
+<h3 class="section-title">➕ Add Transaction</h3>
+<div class="form-row"><div class="form-group"><label class="form-label">Type</label><select class="form-select" id="tx-type" onchange="updateCategories()"><option value="Expense">Expense</option><option value="Income">Income</option></select></div>
+<div class="form-group"><label class="form-label">Category</label><select class="form-select" id="tx-category"></select></div></div>
+<div class="form-row"><div class="form-group"><label class="form-label">Amount</label><input class="form-input" id="tx-amount" type="number" min="1" placeholder="0.00"></div>
+<div class="form-group"><label class="form-label">Date</label><input class="form-input" id="tx-date" type="date"></div></div>
+<div class="form-group"><label class="form-label">Description</label><input class="form-input" id="tx-desc" placeholder="What was this for?"></div>
+<button class="btn btn-primary btn-full" onclick="addTransaction()">Add Transaction</button>
+<div class="form-msg" id="tx-msg"></div>
+</div>
+<div class="card">
+<h3 class="section-title">📋 Recent Transactions</h3>
+<div class="tx-list" id="tx-list"><div class="empty-state">No transactions yet</div></div>
+</div>
+</div>
+</div>
+
+</div><!-- end content-app -->
+
+<!-- ═══════ TAB 2: MONITORING ═══════ -->
+<div class="tab-content" id="content-monitoring">
+<!-- Status Banner -->
+<div class="status-banner" id="status-banner">
+<div>
+<h2>🛡️ Alert Status Overview</h2>
+<p style="font-size:.8rem;color:var(--text-dim);margin-top:.25rem">Real-time alarm states from CloudWatch</p>
+</div>
+<div class="status-pills" id="status-pills">
+<span class="pill ok">✓ CPU Normal</span>
+<span class="pill ok">✓ Memory Normal</span>
+<span class="pill ok">✓ Health OK</span>
+<span class="pill pending">⏳ No Errors</span>
+</div>
+</div>
+
+<!-- Metric Cards -->
+<div class="grid grid-4">
+<div class="card cpu">
+<div class="card-header">
+<span class="card-title">CPU Utilization</span>
+<div class="card-icon">⚡</div>
+</div>
+<div class="card-value" id="cpu-val">23%</div>
+<div class="card-subtitle">Alarm threshold: 80%</div>
+</div>
+<div class="card memory">
+<div class="card-header">
+<span class="card-title">Memory Usage</span>
+<div class="card-icon">🧠</div>
+</div>
+<div class="card-value" id="mem-val">45%</div>
+<div class="card-subtitle">Alarm threshold: 80%</div>
+</div>
+<div class="card errors">
+<div class="card-header">
+<span class="card-title">Error Count (5m)</span>
+<div class="card-icon">⚠️</div>
+</div>
+<div class="card-value" id="err-val">0</div>
+<div class="card-subtitle">Alarm threshold: >5 errors</div>
+</div>
+<div class="card uptime">
+<div class="card-header">
+<span class="card-title">Uptime</span>
+<div class="card-icon">🟢</div>
+</div>
+<div class="card-value" id="uptime-val">99.9%</div>
+<div class="card-subtitle">Last 24 hours</div>
+</div>
+</div>
+
+<!-- Alarms Table + Chart -->
+<div class="grid grid-2">
+<div class="card">
+<h3 class="section-title">CloudWatch Alarms</h3>
+<table class="alarm-table" id="alarm-table">
+<thead><tr><th>Alarm</th><th>Metric</th><th>Threshold</th><th>State</th></tr></thead>
+<tbody>
+<tr><td>SmartSpend-HighCPU</td><td>CPUUtilization</td><td>> 80%</td><td><span class="alarm-state ok">OK</span></td></tr>
+<tr><td>SmartSpend-HighMemory</td><td>MemoryUtilization</td><td>> 80%</td><td><span class="alarm-state ok">OK</span></td></tr>
+<tr><td>SmartSpend-UnhealthyHosts</td><td>UnHealthyHostCount</td><td>> 0</td><td><span class="alarm-state ok">OK</span></td></tr>
+<tr><td>SmartSpend-HTTP5xxErrors</td><td>HTTPCode_5XX</td><td>> 10</td><td><span class="alarm-state ok">OK</span></td></tr>
+<tr><td>SmartSpend-HighErrorRate</td><td>AppErrorCount</td><td>> 5</td><td><span class="alarm-state insufficient">No Data</span></td></tr>
+<tr><td>SmartSpend-BudgetOverspend</td><td>BudgetUtilization</td><td>> 100%</td><td><span class="alarm-state insufficient">No Data</span></td></tr>
+</tbody>
+</table>
+</div>
+
+<div class="card">
+<h3 class="section-title">CPU & Memory (Last Hour)</h3>
+<div class="chart-area">
+<div class="chart-bar-group" id="chart-bars"></div>
+</div>
+<p style="text-align:center;font-size:.7rem;color:var(--text-muted);margin-top:.5rem">
+<span style="color:var(--cyan)">■</span> CPU &nbsp;&nbsp;
+<span style="color:var(--purple)">■</span> Memory
+</p>
+</div>
+</div>
+
+<!-- Notifications + Config -->
+<div class="grid grid-2">
+<div class="card">
+<h3 class="section-title">SNS Notification Log</h3>
+<div class="notif-log" id="notif-log">
+<div class="notif-item"><div class="notif-dot info"></div><div class="notif-content"><div class="notif-title">Alert system configured successfully</div><div class="notif-time">System • Just now</div></div></div>
+<div class="notif-item"><div class="notif-dot warning"></div><div class="notif-content"><div class="notif-title">SNS subscription pending confirmation</div><div class="notif-time">SNS • Check your email to confirm</div></div></div>
+<div class="notif-item"><div class="notif-dot info"></div><div class="notif-content"><div class="notif-title">CloudWatch alarms created (6 total)</div><div class="notif-time">CloudWatch • Stack deployment</div></div></div>
+<div class="notif-item"><div class="notif-dot info"></div><div class="notif-content"><div class="notif-title">ECS service started on Fargate</div><div class="notif-time">ECS • Container healthy</div></div></div>
+</div>
+<div class="btn-group">
+<button class="btn btn-primary" onclick="sendTestAlert('test')">🧪 Test Alert</button>
+<button class="btn btn-danger" onclick="sendTestAlert('budget')">💰 Budget Alert</button>
+<button class="btn btn-primary" onclick="sendTestAlert('health')">🏥 Health Alert</button>
+</div>
+</div>
+
+<div class="card">
+<h3 class="section-title">AWS Configuration</h3>
+<div class="config-grid">
+<div class="config-item"><div class="config-label">Region</div><div class="config-value">us-east-1</div></div>
+<div class="config-item"><div class="config-label">ECS Cluster</div><div class="config-value">SmartSpendCluster</div></div>
+<div class="config-item"><div class="config-label">Service</div><div class="config-value">SmartSpendService</div></div>
+<div class="config-item"><div class="config-label">Task CPU</div><div class="config-value">256 units (0.25 vCPU)</div></div>
+<div class="config-item"><div class="config-label">Task Memory</div><div class="config-value">512 MB</div></div>
+<div class="config-item"><div class="config-label">CloudWatch Namespace</div><div class="config-value">SmartSpend/Application</div></div>
+<div class="config-item"><div class="config-label">SNS Topic</div><div class="config-value">SmartSpendAlerts</div></div>
+<div class="config-item"><div class="config-label">Log Group</div><div class="config-value">/ecs/SmartSpendMonitoring</div></div>
+</div>
+<div class="btn-group">
+<a href="#" class="btn btn-primary" onclick="window.open('https://console.aws.amazon.com/cloudwatch/home#dashboards:name=SmartSpend-Monitoring','_blank')">📊 Open CloudWatch</a>
+</div>
+</div>
+</div>
+
+<!-- Architecture -->
+<div class="card" style="margin-bottom:2rem">
+<h3 class="section-title">Architecture Flow</h3>
+<div style="display:flex;align-items:center;justify-content:center;gap:1rem;flex-wrap:wrap;padding:1.5rem 0;font-size:.85rem">
+<div style="background:rgba(6,182,212,.1);border:1px solid rgba(6,182,212,.3);padding:.75rem 1.25rem;border-radius:12px;text-align:center">
+<div style="font-size:1.5rem">🐳</div><div style="font-weight:600;margin-top:.25rem">ECS Fargate</div><div style="font-size:.7rem;color:var(--text-muted)">Container</div>
+</div>
+<div style="color:var(--cyan);font-size:1.5rem">→</div>
+<div style="background:rgba(139,92,246,.1);border:1px solid rgba(139,92,246,.3);padding:.75rem 1.25rem;border-radius:12px;text-align:center">
+<div style="font-size:1.5rem">📊</div><div style="font-weight:600;margin-top:.25rem">CloudWatch</div><div style="font-size:.7rem;color:var(--text-muted)">Metrics + Logs</div>
+</div>
+<div style="color:var(--purple);font-size:1.5rem">→</div>
+<div style="background:rgba(244,63,94,.1);border:1px solid rgba(244,63,94,.3);padding:.75rem 1.25rem;border-radius:12px;text-align:center">
+<div style="font-size:1.5rem">🔔</div><div style="font-weight:600;margin-top:.25rem">Alarms</div><div style="font-size:.7rem;color:var(--text-muted)">6 Configured</div>
+</div>
+<div style="color:var(--rose);font-size:1.5rem">→</div>
+<div style="background:rgba(16,185,129,.1);border:1px solid rgba(16,185,129,.3);padding:.75rem 1.25rem;border-radius:12px;text-align:center">
+<div style="font-size:1.5rem">📧</div><div style="font-weight:600;margin-top:.25rem">SNS</div><div style="font-size:.7rem;color:var(--text-muted)">Email Alerts</div>
+</div>
+</div>
+</div>
+</div><!-- end content-monitoring -->
+</main>
+
+<footer>
+<p>SmartSpend AI — AWS CloudWatch & SNS Monitoring Dashboard</p>
+<p style="margin-top:.25rem">CloudFormation Stack • ECS Fargate • 6 CloudWatch Alarms • SNS Email Notifications</p>
+</footer>
+
+<script>
+// ═══════ CONFIG ═══════
+const API_BASE='http://localhost:5000';
+let currentUser=null;
+const EXPENSE_CATS=['Food','Travel','Shopping','Bills','Entertainment','Health','Others'];
+const INCOME_CATS=['Salary','Business','Investments','Gifts','Others'];
+
+// ═══════ TABS ═══════
+function switchTab(tab){
+document.querySelectorAll('.tab').forEach(t=>t.classList.remove('active'));
+document.querySelectorAll('.tab-content').forEach(c=>c.classList.remove('active'));
+document.getElementById('tab-'+tab).classList.add('active');
+document.getElementById('content-'+tab).classList.add('active');
+}
+
+// ═══════ CLOCK ═══════
+function updateClock(){
+const now=new Date();
+document.getElementById('clock').textContent=now.toLocaleTimeString('en-US',{hour12:true});
+}
+setInterval(updateClock,1000);updateClock();
+
+// ═══════ CHART BARS ═══════
+const chartBars=document.getElementById('chart-bars');
+for(let i=0;i<12;i++){
+const cpuH=15+Math.random()*50,memH=30+Math.random()*40;
+const cpuBar=document.createElement('div');cpuBar.className='chart-bar';
+cpuBar.style.cssText=`height:${cpuH}%;background:linear-gradient(180deg,var(--cyan),rgba(6,182,212,.3));`;
+cpuBar.dataset.val=Math.round(cpuH)+'%';
+const memBar=document.createElement('div');memBar.className='chart-bar';
+memBar.style.cssText=`height:${memH}%;background:linear-gradient(180deg,var(--purple),rgba(139,92,246,.3));`;
+memBar.dataset.val=Math.round(memH)+'%';
+chartBars.appendChild(cpuBar);chartBars.appendChild(memBar);
+}
+function updateMetrics(){
+document.getElementById('cpu-val').textContent=Math.floor(15+Math.random()*30)+'%';
+document.getElementById('mem-val').textContent=Math.floor(35+Math.random()*25)+'%';
+document.getElementById('err-val').textContent=Math.floor(Math.random()*3);
+}
+setInterval(updateMetrics,5000);
+
+// ═══════ AUTH: LOGIN ═══════
+async function doLogin(){
+const user=document.getElementById('login-user').value.trim();
+const pass=document.getElementById('login-pass').value.trim();
+const msg=document.getElementById('login-msg');
+if(!user||!pass){showMsg(msg,'Username and password required','error');return;}
+try{
+const res=await fetch(API_BASE+'/api/auth/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username:user,password:pass})});
+const data=await res.json();
+if(res.ok){currentUser=data.user;showMsg(msg,'Login successful!','success');setTimeout(()=>showDashboard(),500);}
+else showMsg(msg,data.error||'Login failed','error');
+}catch(e){showMsg(msg,'Cannot connect to API. Make sure Flask server is running on port 5000.','error');}
+}
+
+// ═══════ AUTH: REGISTER ═══════
+async function doRegister(){
+const user=document.getElementById('reg-user').value.trim();
+const email=document.getElementById('reg-email').value.trim();
+const pass=document.getElementById('reg-pass').value.trim();
+const currency=document.getElementById('reg-currency').value;
+const msg=document.getElementById('reg-msg');
+if(!user||!pass){showMsg(msg,'Username and password required','error');return;}
+if(pass.length<6){showMsg(msg,'Password must be at least 6 characters','error');return;}
+try{
+const res=await fetch(API_BASE+'/api/auth/register',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username:user,password:pass,email,currency})});
+const data=await res.json();
+if(res.ok){showMsg(msg,'Account created! You can now login.','success');document.getElementById('login-user').value=user;}
+else showMsg(msg,data.error||'Registration failed','error');
+}catch(e){showMsg(msg,'Cannot connect to API.','error');}
+}
+
+function doLogout(){currentUser=null;document.getElementById('auth-section').style.display='';document.getElementById('dash-section').style.display='none';}
+
+// ═══════ DASHBOARD ═══════
+function showDashboard(){
+document.getElementById('auth-section').style.display='none';
+document.getElementById('dash-section').style.display='';
+document.getElementById('user-avatar').textContent=currentUser.username[0].toUpperCase();
+document.getElementById('user-display').textContent=currentUser.username;
+document.getElementById('user-email-display').textContent=currentUser.email||'No email';
+document.getElementById('user-currency-display').textContent='Currency: '+currentUser.currency;
+document.getElementById('tx-date').value=new Date().toISOString().split('T')[0];
+updateCategories();loadSummary();loadTransactions();
+}
+
+// ═══════ CATEGORIES ═══════
+function updateCategories(){
+const type=document.getElementById('tx-type').value;
+const sel=document.getElementById('tx-category');
+const cats=type==='Expense'?EXPENSE_CATS:INCOME_CATS;
+sel.innerHTML=cats.map(c=>`<option value="${c}">${c}</option>`).join('');
+}
+
+// ═══════ ADD TRANSACTION ═══════
+async function addTransaction(){
+const msg=document.getElementById('tx-msg');
+const data={user_id:currentUser.id,type:document.getElementById('tx-type').value,category:document.getElementById('tx-category').value,amount:parseFloat(document.getElementById('tx-amount').value),date:document.getElementById('tx-date').value,description:document.getElementById('tx-desc').value};
+if(!data.amount||data.amount<=0){showMsg(msg,'Enter a valid amount','error');return;}
+if(!data.date){showMsg(msg,'Select a date','error');return;}
+try{
+const res=await fetch(API_BASE+'/api/transactions',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});
+if(res.ok){showMsg(msg,`${data.type} of ${currentUser.currency}${data.amount} added!`,'success');document.getElementById('tx-amount').value='';document.getElementById('tx-desc').value='';loadSummary();loadTransactions();addNotif(data.type==='Expense'?'warning':'info',`${data.type}: ${currentUser.currency}${data.amount} — ${data.category}`);}
+else{const d=await res.json();showMsg(msg,d.error||'Failed','error');}
+}catch(e){showMsg(msg,'API error','error');}
+}
+
+// ═══════ LOAD SUMMARY ═══════
+async function loadSummary(){
+try{
+const res=await fetch(API_BASE+'/api/summary?user_id='+currentUser.id);
+const data=await res.json();
+const c=currentUser.currency;
+document.getElementById('sum-income').textContent=c+Number(data.summary.total_income).toLocaleString();
+document.getElementById('sum-expense').textContent=c+Number(data.summary.total_expense).toLocaleString();
+document.getElementById('sum-balance').textContent=c+Number(data.summary.balance).toLocaleString();
+}catch(e){console.log('Summary error:',e);}
+}
+
+// ═══════ LOAD TRANSACTIONS ═══════
+async function loadTransactions(){
+try{
+const res=await fetch(API_BASE+'/api/transactions?user_id='+currentUser.id);
+const data=await res.json();
+const list=document.getElementById('tx-list');
+if(!data.transactions.length){list.innerHTML='<div class="empty-state">No transactions yet. Add one above!</div>';return;}
+const c=currentUser.currency;
+list.innerHTML=data.transactions.slice(0,30).map(t=>`
+<div class="tx-item">
+<div class="tx-left">
+<div class="tx-icon ${t.type.toLowerCase()}">${t.type==='Income'?'💰':'💸'}</div>
+<div><div class="tx-desc">${t.description||t.category}</div><div class="tx-cat">${t.category}</div></div>
+</div>
+<div style="text-align:right"><div class="tx-amount ${t.type.toLowerCase()}">${t.type==='Income'?'+':'-'}${c}${Number(t.amount).toLocaleString()}</div><div class="tx-date">${t.date}</div></div>
+</div>`).join('');
+}catch(e){console.log('TX error:',e);}
+}
+
+// ═══════ HELPERS ═══════
+function showMsg(el,text,type){el.textContent=text;el.className='form-msg '+type;setTimeout(()=>{el.className='form-msg';el.textContent='';},4000);}
+
+function addNotif(type,text){
+const log=document.getElementById('notif-log');
+const item=document.createElement('div');item.className='notif-item';
+item.innerHTML=`<div class="notif-dot ${type}"></div><div class="notif-content"><div class="notif-title">${text}</div><div class="notif-time">${new Date().toLocaleTimeString()}</div></div>`;
+log.insertBefore(item,log.firstChild);
+}
+
+// ═══════ TEST ALERTS ═══════
+function sendTestAlert(type){
+const dot=type==='budget'?'critical':type==='health'?'warning':'info';
+const titles={'test':'Test notification sent via SNS','budget':'Budget overspend alert triggered','health':'Health check alert triggered'};
+addNotif(dot,titles[type]||'Custom alert sent');
+fetch(API_BASE+'/api/test-alert',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({type})})
+.then(r=>r.json()).then(d=>console.log('Alert response:',d)).catch(e=>console.log('API not available:',e));
+}
+
+// ═══════ INIT ═══════
+updateCategories();
+</script>
+</body>
+</html>

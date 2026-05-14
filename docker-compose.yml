@@ -1,0 +1,45 @@
+# ================================================
+# SmartSpend AI — Local Development Compose
+# ================================================
+# Run: docker-compose up --build
+# Test: curl http://localhost:5000/health
+# ================================================
+
+version: '3.8'
+
+services:
+  smartspend-api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: production
+    container_name: smartspend-api
+    ports:
+      - "5000:5000"
+    environment:
+      - APP_ENVIRONMENT=development
+      - APP_PORT=5000
+      - FLASK_SECRET_KEY=dev-secret-key-for-local-testing
+      - AWS_REGION=${AWS_REGION:-us-east-1}
+      - AWS_ACCESS_KEY_ID=${AWS_ACCESS_KEY_ID:-}
+      - AWS_SECRET_ACCESS_KEY=${AWS_SECRET_ACCESS_KEY:-}
+      - CLOUDWATCH_NAMESPACE=SmartSpend/Application
+      - SNS_TOPIC_ARN=${SNS_TOPIC_ARN:-}
+    volumes:
+      # Persist SQLite database across container restarts
+      - smartspend-data:/app/database
+      # Persist generated reports
+      - smartspend-reports:/app/reports
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:5000/health')"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+volumes:
+  smartspend-data:
+    driver: local
+  smartspend-reports:
+    driver: local

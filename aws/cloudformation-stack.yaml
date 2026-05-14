@@ -1,0 +1,781 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >
+  SmartSpend AI — Complete AWS Infrastructure Stack
+  Deploys ECS Fargate service with CloudWatch monitoring, alarms, 
+  SNS alerting, and a CloudWatch dashboard for the containerized 
+  expense tracker application.
+
+# ════════════════════════════════════════════════════
+# Parameters
+# ════════════════════════════════════════════════════
+Parameters:
+  Environment:
+    Type: String
+    Default: production
+    AllowedValues: [production, staging, development]
+    Description: Deployment environment name
+
+  AlertEmail:
+    Type: String
+    Default: your-email@example.com
+    Description: Email address for CloudWatch alarm notifications via SNS
+
+  ContainerImage:
+    Type: String
+    Default: smartspend-api:latest
+    Description: Docker image URI (ECR URI with tag)
+
+  ContainerPort:
+    Type: Number
+    Default: 5000
+    Description: Port the container listens on
+
+  TaskCPU:
+    Type: String
+    Default: '256'
+    AllowedValues: ['256', '512', '1024', '2048']
+    Description: Fargate task CPU units
+
+  TaskMemory:
+    Type: String
+    Default: '512'
+    AllowedValues: ['512', '1024', '2048', '4096']
+    Description: Fargate task memory (MB)
+
+  DesiredCount:
+    Type: Number
+    Default: 1
+    MinValue: 1
+    MaxValue: 10
+    Description: Number of ECS tasks to run
+
+# ════════════════════════════════════════════════════
+# Resources
+# ════════════════════════════════════════════════════
+Resources:
+
+  # ────────────────────────────────────────────────
+  # Networking — VPC, Subnets, Internet Gateway
+  # ────────────────────────────────────────────────
+  VPC:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: 10.0.0.0/16
+      EnableDnsSupport: true
+      EnableDnsHostnames: true
+      Tags:
+        - Key: Name
+          Value: !Sub '${AWS::StackName}-VPC'
+
+  InternetGateway:
+    Type: AWS::EC2::InternetGateway
+    Properties:
+      Tags:
+        - Key: Name
+          Value: !Sub '${AWS::StackName}-IGW'
+
+  VPCGatewayAttachment:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Properties:
+      VpcId: !Ref VPC
+      InternetGatewayId: !Ref InternetGateway
+
+  PublicSubnet1:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref VPC
+      CidrBlock: 10.0.1.0/24
+      AvailabilityZone: !Select [0, !GetAZs '']
+      MapPublicIpOnLaunch: true
+      Tags:
+        - Key: Name
+          Value: !Sub '${AWS::StackName}-PublicSubnet1'
+
+  PublicSubnet2:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref VPC
+      CidrBlock: 10.0.2.0/24
+      AvailabilityZone: !Select [1, !GetAZs '']
+      MapPublicIpOnLaunch: true
+      Tags:
+        - Key: Name
+          Value: !Sub '${AWS::StackName}-PublicSubnet2'
+
+  PublicRouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref VPC
+      Tags:
+        - Key: Name
+          Value: !Sub '${AWS::StackName}-PublicRT'
+
+  PublicRoute:
+    Type: AWS::EC2::Route
+    DependsOn: VPCGatewayAttachment
+    Properties:
+      RouteTableId: !Ref PublicRouteTable
+      DestinationCidrBlock: 0.0.0.0/0
+      GatewayId: !Ref InternetGateway
+
+  PublicSubnet1RTAssoc:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PublicSubnet1
+      RouteTableId: !Ref PublicRouteTable
+
+  PublicSubnet2RTAssoc:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PublicSubnet2
+      RouteTableId: !Ref PublicRouteTable
+
+  # ────────────────────────────────────────────────
+  # Security Groups
+  # ────────────────────────────────────────────────
+  ALBSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Allow HTTP/HTTPS to ALB
+      VpcId: !Ref VPC
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 80
+          ToPort: 80
+          CidrIp: 0.0.0.0/0
+        - IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          CidrIp: 0.0.0.0/0
+      Tags:
+        - Key: Name
+          Value: !Sub '${AWS::StackName}-ALB-SG'
+
+  ECSSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Allow traffic from ALB to ECS containers
+      VpcId: !Ref VPC
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: !Ref ContainerPort
+          ToPort: !Ref ContainerPort
+          SourceSecurityGroupId: !Ref ALBSecurityGroup
+      Tags:
+        - Key: Name
+          Value: !Sub '${AWS::StackName}-ECS-SG'
+
+  # ────────────────────────────────────────────────
+  # Application Load Balancer
+  # ────────────────────────────────────────────────
+  ApplicationLoadBalancer:
+    Type: AWS::ElasticLoadBalancingV2::LoadBalancer
+    Properties:
+      Name: !Sub '${AWS::StackName}-ALB'
+      Scheme: internet-facing
+      Type: application
+      Subnets:
+        - !Ref PublicSubnet1
+        - !Ref PublicSubnet2
+      SecurityGroups:
+        - !Ref ALBSecurityGroup
+      Tags:
+        - Key: Name
+          Value: !Sub '${AWS::StackName}-ALB'
+
+  ALBTargetGroup:
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    Properties:
+      Name: !Sub '${AWS::StackName}-TG'
+      Port: !Ref ContainerPort
+      Protocol: HTTP
+      VpcId: !Ref VPC
+      TargetType: ip
+      HealthCheckEnabled: true
+      HealthCheckPath: /health
+      HealthCheckProtocol: HTTP
+      HealthCheckIntervalSeconds: 30
+      HealthCheckTimeoutSeconds: 10
+      HealthyThresholdCount: 2
+      UnhealthyThresholdCount: 3
+      Matcher:
+        HttpCode: '200'
+
+  ALBListener:
+    Type: AWS::ElasticLoadBalancingV2::Listener
+    Properties:
+      LoadBalancerArn: !Ref ApplicationLoadBalancer
+      Port: 80
+      Protocol: HTTP
+      DefaultActions:
+        - Type: forward
+          TargetGroupArn: !Ref ALBTargetGroup
+
+  # ────────────────────────────────────────────────
+  # ECR Repository
+  # ────────────────────────────────────────────────
+  ECRRepository:
+    Type: AWS::ECR::Repository
+    Properties:
+      RepositoryName: smartspend-api
+      ImageScanningConfiguration:
+        ScanOnPush: true
+      LifecyclePolicy:
+        LifecyclePolicyText: |
+          {
+            "rules": [
+              {
+                "rulePriority": 1,
+                "description": "Keep only last 10 images",
+                "selection": {
+                  "tagStatus": "any",
+                  "countType": "imageCountMoreThan",
+                  "countNumber": 10
+                },
+                "action": {
+                  "type": "expire"
+                }
+              }
+            ]
+          }
+
+  # ────────────────────────────────────────────────
+  # IAM Roles for ECS
+  # ────────────────────────────────────────────────
+  ECSTaskExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub '${AWS::StackName}-ECSTaskExecutionRole'
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ecs-tasks.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy
+      Policies:
+        - PolicyName: CloudWatchLogsAccess
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - logs:CreateLogGroup
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                Resource: '*'
+
+  ECSTaskRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub '${AWS::StackName}-ECSTaskRole'
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ecs-tasks.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: CloudWatchAndSNSAccess
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - cloudwatch:PutMetricData
+                  - cloudwatch:GetMetricData
+                  - cloudwatch:ListMetrics
+                Resource: '*'
+              - Effect: Allow
+                Action:
+                  - sns:Publish
+                Resource: !Ref SNSTopic
+              - Effect: Allow
+                Action:
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                Resource: !GetAtt CloudWatchLogGroup.Arn
+
+  # ────────────────────────────────────────────────
+  # CloudWatch Log Group
+  # ────────────────────────────────────────────────
+  CloudWatchLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/ecs/${AWS::StackName}'
+      RetentionInDays: 30
+      Tags:
+        - Key: Application
+          Value: SmartSpend
+        - Key: Environment
+          Value: !Ref Environment
+
+  # ────────────────────────────────────────────────
+  # ECS Cluster, Task Definition, Service
+  # ────────────────────────────────────────────────
+  ECSCluster:
+    Type: AWS::ECS::Cluster
+    Properties:
+      ClusterName: SmartSpendCluster
+      ClusterSettings:
+        - Name: containerInsights
+          Value: enabled
+      Tags:
+        - Key: Application
+          Value: SmartSpend
+
+  TaskDefinition:
+    Type: AWS::ECS::TaskDefinition
+    Properties:
+      Family: smartspend-api
+      Cpu: !Ref TaskCPU
+      Memory: !Ref TaskMemory
+      NetworkMode: awsvpc
+      RequiresCompatibilities:
+        - FARGATE
+      ExecutionRoleArn: !GetAtt ECSTaskExecutionRole.Arn
+      TaskRoleArn: !GetAtt ECSTaskRole.Arn
+      ContainerDefinitions:
+        - Name: smartspend-api
+          Image: !Ref ContainerImage
+          Essential: true
+          PortMappings:
+            - ContainerPort: !Ref ContainerPort
+              Protocol: tcp
+          Environment:
+            - Name: APP_ENVIRONMENT
+              Value: !Ref Environment
+            - Name: APP_PORT
+              Value: !Sub '${ContainerPort}'
+            - Name: AWS_REGION
+              Value: !Ref 'AWS::Region'
+            - Name: CLOUDWATCH_NAMESPACE
+              Value: SmartSpend/Application
+            - Name: SNS_TOPIC_ARN
+              Value: !Ref SNSTopic
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: !Ref CloudWatchLogGroup
+              awslogs-region: !Ref 'AWS::Region'
+              awslogs-stream-prefix: ecs
+          HealthCheck:
+            Command:
+              - CMD-SHELL
+              - !Sub 'python -c "import urllib.request; urllib.request.urlopen(''http://localhost:${ContainerPort}/health'')"'
+            Interval: 30
+            Timeout: 5
+            Retries: 3
+            StartPeriod: 15
+
+  ECSService:
+    Type: AWS::ECS::Service
+    DependsOn: ALBListener
+    Properties:
+      ServiceName: SmartSpendService
+      Cluster: !Ref ECSCluster
+      TaskDefinition: !Ref TaskDefinition
+      DesiredCount: !Ref DesiredCount
+      LaunchType: FARGATE
+      NetworkConfiguration:
+        AwsvpcConfiguration:
+          AssignPublicIp: ENABLED
+          Subnets:
+            - !Ref PublicSubnet1
+            - !Ref PublicSubnet2
+          SecurityGroups:
+            - !Ref ECSSecurityGroup
+      LoadBalancers:
+        - TargetGroupArn: !Ref ALBTargetGroup
+          ContainerName: smartspend-api
+          ContainerPort: !Ref ContainerPort
+      HealthCheckGracePeriodSeconds: 60
+
+  # ────────────────────────────────────────────────
+  # SNS Topic & Subscription
+  # ────────────────────────────────────────────────
+  SNSTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: SmartSpendAlerts
+      DisplayName: SmartSpend Alert Notifications
+      Tags:
+        - Key: Application
+          Value: SmartSpend
+        - Key: Environment
+          Value: !Ref Environment
+
+  SNSEmailSubscription:
+    Type: AWS::SNS::Subscription
+    Properties:
+      TopicArn: !Ref SNSTopic
+      Protocol: email
+      Endpoint: !Ref AlertEmail
+
+  # ────────────────────────────────────────────────
+  # CloudWatch Alarms
+  # ────────────────────────────────────────────────
+
+  # Alarm 1: High CPU Utilization (ECS Service)
+  HighCPUAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: SmartSpend-HighCPU
+      AlarmDescription: >
+        ALERT: ECS Fargate CPU utilization has exceeded 80% for 5 minutes.
+        This may indicate the application is under heavy load or experiencing
+        a performance issue. Consider scaling up or investigating resource usage.
+      Namespace: AWS/ECS
+      MetricName: CPUUtilization
+      Dimensions:
+        - Name: ClusterName
+          Value: !Ref ECSCluster
+        - Name: ServiceName
+          Value: !GetAtt ECSService.Name
+      Statistic: Average
+      Period: 300
+      EvaluationPeriods: 2
+      Threshold: 80
+      ComparisonOperator: GreaterThanThreshold
+      AlarmActions:
+        - !Ref SNSTopic
+      OKActions:
+        - !Ref SNSTopic
+      TreatMissingData: notBreaching
+
+  # Alarm 2: High Memory Utilization (ECS Service)
+  HighMemoryAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: SmartSpend-HighMemory
+      AlarmDescription: >
+        ALERT: ECS Fargate memory utilization has exceeded 80% for 5 minutes.
+        Risk of OOM (Out of Memory) termination. Check for memory leaks
+        or increase task memory allocation.
+      Namespace: AWS/ECS
+      MetricName: MemoryUtilization
+      Dimensions:
+        - Name: ClusterName
+          Value: !Ref ECSCluster
+        - Name: ServiceName
+          Value: !GetAtt ECSService.Name
+      Statistic: Average
+      Period: 300
+      EvaluationPeriods: 2
+      Threshold: 80
+      ComparisonOperator: GreaterThanThreshold
+      AlarmActions:
+        - !Ref SNSTopic
+      OKActions:
+        - !Ref SNSTopic
+      TreatMissingData: notBreaching
+
+  # Alarm 3: Unhealthy ALB Targets
+  UnhealthyHostAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: SmartSpend-UnhealthyHosts
+      AlarmDescription: >
+        CRITICAL: One or more ECS tasks are failing ALB health checks.
+        The /health endpoint is returning non-200 responses. Check ECS
+        task logs in CloudWatch for errors.
+      Namespace: AWS/ApplicationELB
+      MetricName: UnHealthyHostCount
+      Dimensions:
+        - Name: TargetGroup
+          Value: !GetAtt ALBTargetGroup.TargetGroupFullName
+        - Name: LoadBalancer
+          Value: !GetAtt ApplicationLoadBalancer.LoadBalancerFullName
+      Statistic: Maximum
+      Period: 60
+      EvaluationPeriods: 3
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      AlarmActions:
+        - !Ref SNSTopic
+      OKActions:
+        - !Ref SNSTopic
+      TreatMissingData: notBreaching
+
+  # Alarm 4: HTTP 5xx Errors from ALB
+  HTTP5xxAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: SmartSpend-HTTP5xxErrors
+      AlarmDescription: >
+        ALERT: Application is generating more than 10 HTTP 5xx errors
+        in a 5-minute window. This indicates server-side failures.
+        Check application logs for stack traces.
+      Namespace: AWS/ApplicationELB
+      MetricName: HTTPCode_Target_5XX_Count
+      Dimensions:
+        - Name: TargetGroup
+          Value: !GetAtt ALBTargetGroup.TargetGroupFullName
+        - Name: LoadBalancer
+          Value: !GetAtt ApplicationLoadBalancer.LoadBalancerFullName
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 10
+      ComparisonOperator: GreaterThanThreshold
+      AlarmActions:
+        - !Ref SNSTopic
+      TreatMissingData: notBreaching
+
+  # Alarm 5: Application Error Rate (Custom Metric)
+  HighErrorRateAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: SmartSpend-HighErrorRate
+      AlarmDescription: >
+        ALERT: Application-level error count has exceeded 5 in a 5-minute
+        window. Custom metric published by the SmartSpend API. Investigate
+        recent changes and check application logs.
+      Namespace: SmartSpend/Application
+      MetricName: AppErrorCount
+      Dimensions:
+        - Name: Environment
+          Value: !Ref Environment
+        - Name: Service
+          Value: smartspend-api
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 5
+      ComparisonOperator: GreaterThanThreshold
+      AlarmActions:
+        - !Ref SNSTopic
+      OKActions:
+        - !Ref SNSTopic
+      TreatMissingData: notBreaching
+
+  # Alarm 6: Budget Overspend (Custom Metric)
+  BudgetOverspendAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: SmartSpend-BudgetOverspend
+      AlarmDescription: >
+        WARNING: A user's budget utilization has exceeded 100%. The application
+        has detected overspending and an SNS notification has been sent directly.
+        This alarm provides CloudWatch-level tracking of budget breaches.
+      Namespace: SmartSpend/Application
+      MetricName: BudgetUtilization
+      Dimensions:
+        - Name: Environment
+          Value: !Ref Environment
+        - Name: Service
+          Value: smartspend-api
+      Statistic: Maximum
+      Period: 900
+      EvaluationPeriods: 1
+      Threshold: 100
+      ComparisonOperator: GreaterThanThreshold
+      AlarmActions:
+        - !Ref SNSTopic
+      TreatMissingData: notBreaching
+
+  # ────────────────────────────────────────────────
+  # CloudWatch Dashboard
+  # ────────────────────────────────────────────────
+  CloudWatchDashboard:
+    Type: AWS::CloudWatch::Dashboard
+    Properties:
+      DashboardName: SmartSpend-Monitoring
+      DashboardBody: !Sub |
+        {
+          "widgets": [
+            {
+              "type": "text",
+              "x": 0, "y": 0, "width": 24, "height": 1,
+              "properties": {
+                "markdown": "# SmartSpend AI — Monitoring Dashboard\n**Environment:** ${Environment} | **Region:** ${AWS::Region} | **Cluster:** SmartSpendCluster"
+              }
+            },
+            {
+              "type": "metric",
+              "x": 0, "y": 1, "width": 12, "height": 6,
+              "properties": {
+                "title": "ECS CPU Utilization (%)",
+                "metrics": [
+                  ["AWS/ECS", "CPUUtilization", "ClusterName", "SmartSpendCluster", "ServiceName", "SmartSpendService", {"stat": "Average", "period": 300}]
+                ],
+                "view": "timeSeries",
+                "region": "${AWS::Region}",
+                "yAxis": {"left": {"min": 0, "max": 100}},
+                "annotations": {
+                  "horizontal": [{"label": "Alarm Threshold", "value": 80, "color": "#d62728"}]
+                }
+              }
+            },
+            {
+              "type": "metric",
+              "x": 12, "y": 1, "width": 12, "height": 6,
+              "properties": {
+                "title": "ECS Memory Utilization (%)",
+                "metrics": [
+                  ["AWS/ECS", "MemoryUtilization", "ClusterName", "SmartSpendCluster", "ServiceName", "SmartSpendService", {"stat": "Average", "period": 300}]
+                ],
+                "view": "timeSeries",
+                "region": "${AWS::Region}",
+                "yAxis": {"left": {"min": 0, "max": 100}},
+                "annotations": {
+                  "horizontal": [{"label": "Alarm Threshold", "value": 80, "color": "#d62728"}]
+                }
+              }
+            },
+            {
+              "type": "metric",
+              "x": 0, "y": 7, "width": 8, "height": 6,
+              "properties": {
+                "title": "Application Error Count",
+                "metrics": [
+                  ["SmartSpend/Application", "AppErrorCount", "Environment", "${Environment}", "Service", "smartspend-api", {"stat": "Sum", "period": 300}]
+                ],
+                "view": "timeSeries",
+                "region": "${AWS::Region}",
+                "annotations": {
+                  "horizontal": [{"label": "Alarm Threshold", "value": 5, "color": "#d62728"}]
+                }
+              }
+            },
+            {
+              "type": "metric",
+              "x": 8, "y": 7, "width": 8, "height": 6,
+              "properties": {
+                "title": "Transaction Count",
+                "metrics": [
+                  ["SmartSpend/Application", "TransactionCount", "Environment", "${Environment}", "Service", "smartspend-api", {"stat": "Sum", "period": 300}]
+                ],
+                "view": "timeSeries",
+                "region": "${AWS::Region}"
+              }
+            },
+            {
+              "type": "metric",
+              "x": 16, "y": 7, "width": 8, "height": 6,
+              "properties": {
+                "title": "Budget Utilization (%)",
+                "metrics": [
+                  ["SmartSpend/Application", "BudgetUtilization", "Environment", "${Environment}", "Service", "smartspend-api", {"stat": "Maximum", "period": 900}]
+                ],
+                "view": "timeSeries",
+                "region": "${AWS::Region}",
+                "annotations": {
+                  "horizontal": [{"label": "Overspend Line", "value": 100, "color": "#d62728"}]
+                }
+              }
+            },
+            {
+              "type": "metric",
+              "x": 0, "y": 13, "width": 12, "height": 6,
+              "properties": {
+                "title": "API Response Latency (ms)",
+                "metrics": [
+                  ["SmartSpend/Application", "ResponseLatency", "Environment", "${Environment}", "Service", "smartspend-api", {"stat": "Average", "period": 60}],
+                  ["SmartSpend/Application", "ResponseLatency", "Environment", "${Environment}", "Service", "smartspend-api", {"stat": "p99", "period": 60}]
+                ],
+                "view": "timeSeries",
+                "region": "${AWS::Region}"
+              }
+            },
+            {
+              "type": "metric",
+              "x": 12, "y": 13, "width": 12, "height": 6,
+              "properties": {
+                "title": "ALB Request Count & Errors",
+                "metrics": [
+                  ["AWS/ApplicationELB", "RequestCount", "LoadBalancer", "${ApplicationLoadBalancer.LoadBalancerFullName}", {"stat": "Sum", "period": 300, "label": "Total Requests"}],
+                  ["AWS/ApplicationELB", "HTTPCode_Target_5XX_Count", "LoadBalancer", "${ApplicationLoadBalancer.LoadBalancerFullName}", {"stat": "Sum", "period": 300, "label": "5xx Errors", "color": "#d62728"}],
+                  ["AWS/ApplicationELB", "HTTPCode_Target_2XX_Count", "LoadBalancer", "${ApplicationLoadBalancer.LoadBalancerFullName}", {"stat": "Sum", "period": 300, "label": "2xx Success", "color": "#2ca02c"}]
+                ],
+                "view": "timeSeries",
+                "region": "${AWS::Region}"
+              }
+            },
+            {
+              "type": "metric",
+              "x": 0, "y": 19, "width": 8, "height": 6,
+              "properties": {
+                "title": "Active Users",
+                "metrics": [
+                  ["SmartSpend/Application", "ActiveUsers", "Environment", "${Environment}", "Service", "smartspend-api", {"stat": "Sum", "period": 300}]
+                ],
+                "view": "timeSeries",
+                "region": "${AWS::Region}"
+              }
+            },
+            {
+              "type": "metric",
+              "x": 8, "y": 19, "width": 8, "height": 6,
+              "properties": {
+                "title": "Health Check Status",
+                "metrics": [
+                  ["SmartSpend/Application", "HealthCheckStatus", "Environment", "${Environment}", "Service", "smartspend-api", {"stat": "Minimum", "period": 60}]
+                ],
+                "view": "timeSeries",
+                "region": "${AWS::Region}",
+                "yAxis": {"left": {"min": 0, "max": 1}}
+              }
+            },
+            {
+              "type": "metric",
+              "x": 16, "y": 19, "width": 8, "height": 6,
+              "properties": {
+                "title": "ALB Healthy/Unhealthy Hosts",
+                "metrics": [
+                  ["AWS/ApplicationELB", "HealthyHostCount", "TargetGroup", "${ALBTargetGroup.TargetGroupFullName}", "LoadBalancer", "${ApplicationLoadBalancer.LoadBalancerFullName}", {"stat": "Maximum", "label": "Healthy", "color": "#2ca02c"}],
+                  ["AWS/ApplicationELB", "UnHealthyHostCount", "TargetGroup", "${ALBTargetGroup.TargetGroupFullName}", "LoadBalancer", "${ApplicationLoadBalancer.LoadBalancerFullName}", {"stat": "Maximum", "label": "Unhealthy", "color": "#d62728"}]
+                ],
+                "view": "timeSeries",
+                "region": "${AWS::Region}"
+              }
+            }
+          ]
+        }
+
+# ════════════════════════════════════════════════════
+# Outputs
+# ════════════════════════════════════════════════════
+Outputs:
+  LoadBalancerURL:
+    Description: Application Load Balancer DNS name
+    Value: !GetAtt ApplicationLoadBalancer.DNSName
+    Export:
+      Name: !Sub '${AWS::StackName}-ALB-URL'
+
+  HealthCheckURL:
+    Description: Health check endpoint URL
+    Value: !Sub 'http://${ApplicationLoadBalancer.DNSName}/health'
+
+  APIBaseURL:
+    Description: API base URL
+    Value: !Sub 'http://${ApplicationLoadBalancer.DNSName}/api'
+
+  SNSTopicARN:
+    Description: SNS Topic ARN for alert notifications
+    Value: !Ref SNSTopic
+    Export:
+      Name: !Sub '${AWS::StackName}-SNS-TopicARN'
+
+  CloudWatchLogGroupName:
+    Description: CloudWatch Log Group for ECS container logs
+    Value: !Ref CloudWatchLogGroup
+
+  CloudWatchDashboardURL:
+    Description: CloudWatch Dashboard URL in AWS Console
+    Value: !Sub 'https://${AWS::Region}.console.aws.amazon.com/cloudwatch/home?region=${AWS::Region}#dashboards:name=SmartSpend-Monitoring'
+
+  ECRRepositoryURI:
+    Description: ECR Repository URI for Docker images
+    Value: !GetAtt ECRRepository.RepositoryUri
+
+  ECSClusterName:
+    Description: ECS Cluster name
+    Value: !Ref ECSCluster
+
+  ECSServiceName:
+    Description: ECS Service name
+    Value: !GetAtt ECSService.Name
